@@ -1,4 +1,4 @@
-# set AIRFLOW__CORE__FERNET_KEY="et5zVzDgzyItkSEnpaHb0nj3Tp5d3sYV_4H-c_eyaIw="
+# set AIRFLOW__CORE__FERNET_KEY="yLrAsgAF_qprXQ6H9qxwzBZ6heVkIvJH18J3QU4Y-Dw="
 
 from cryptography.fernet import Fernet  
 

@@ -1,1 +1,3 @@
-CREATE DATABASE news;
+-- Databases are provisioned by db/docker-compose.yaml.
+-- Run db/init/{bronze,silver,gold}.sql with psql for safe schema setup.
+-- This compatibility file intentionally contains no DROP/CREATE DATABASE.

@@ -1,6 +1,13 @@
 .env
+vps.txt
 
 logs/*
 config/*
+output/*
 
 **/__pycache__/**
+
+# Crawl/analysis artifacts: data, not source.
+dags/script/result.json
+.deploy_backups/
+tests/fixtures/*.html.gz.new

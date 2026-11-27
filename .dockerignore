@@ -1,0 +1,10 @@
+.env
+.env.*
+vps.txt
+.git/
+logs/
+config/
+plugins/
+output/
+**/__pycache__/
+*.py[cod]

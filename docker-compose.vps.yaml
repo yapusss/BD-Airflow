@@ -1,0 +1,35 @@
+# VPS-only overrides. Kept separate so local development behavior is unchanged.
+services:
+  postgres:
+    restart: unless-stopped
+
+  redis:
+    restart: unless-stopped
+
+  airflow-apiserver:
+    ports: !override
+      - "${VPS_BIND_IP:-127.0.0.1}:${AIRFLOW_PORT:-8080}:8080"
+    environment:
+      AIRFLOW__API__WORKERS: "2"
+    restart: unless-stopped
+
+  airflow-scheduler:
+    environment:
+      AIRFLOW__CORE__PARALLELISM: "4"
+      AIRFLOW__SCHEDULER__PARSING_PROCESSES: "1"
+    restart: unless-stopped
+
+  airflow-dag-processor:
+    environment:
+      AIRFLOW__CORE__PARALLELISM: "4"
+      AIRFLOW__SCHEDULER__PARSING_PROCESSES: "1"
+    restart: unless-stopped
+
+  airflow-worker:
+    environment:
+      AIRFLOW__CORE__PARALLELISM: "4"
+      AIRFLOW__CELERY__WORKER_CONCURRENCY: "2"
+    restart: unless-stopped
+
+  airflow-triggerer:
+    restart: unless-stopped

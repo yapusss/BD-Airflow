@@ -1,0 +1,29 @@
+{
+  "cnbc_indonesia": {
+    "url": "https://www.cnbcindonesia.com/market/20261127135001-17-789051/saham-dian-swastatika-sentosa--dssa--anjlok-67-ada-apa",
+    "title": "Saham Dian Swastatika Sentosa (DSSA) Anjlok 6,7%, Ada Apa?",
+    "content_len": 3826,
+    "author": "Redaksi",
+    "tags": [],
+    "published": "2026-11-27T13:54:49+07:00"
+  },
+  "cnn_indonesia": {
+    "url": "https://www.cnnindonesia.com/teknologi/20261127134646-192-1432311/ai-makin-canggih-seluruh-manusia-diprediksi-jadi-pengangguran",
+    "title": "AI Makin Canggih, Seluruh Manusia Diprediksi Jadi Pengangguran",
+    "content_len": 3409,
+    "author": "",
+    "tags": [
+      "Teknologi",
+      "AI"
+    ],
+    "published": "2026-11-27T13:51:19+07:00"
+  },
+  "detik_inet": {
+    "url": "https://inet.detik.com/science/d-8772503/arab-saudi-mau-bangun-gedung-pencakar-langit-kembar-mirip-tebing-raksasa",
+    "title": "Arab Saudi Mau Bangun Gedung Pencakar Langit Kembar Mirip Tebing Raksa",
+    "content_len": 3161,
+    "author": "Rachmatunnisa",
+    "tags": [],
+    "published": "2026-11-27T13:45:14+07:00"
+  }
+}

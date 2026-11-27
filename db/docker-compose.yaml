@@ -2,43 +2,59 @@ services:
   l1:
     image: postgres:17-alpine
     container_name: bronze
-    restart: always
+    restart: "no"
     environment:
-      POSTGRES_USER: l1
-      POSTGRES_PASSWORD: l1admin
-      POSTGRES_DB: bronze
+      POSTGRES_USER: ${BRONZE_DB_USER:-l1}
+      POSTGRES_PASSWORD: ${BRONZE_DB_PASSWORD:?Set BRONZE_DB_PASSWORD in .env}
+      POSTGRES_DB: ${BRONZE_DB_NAME:-bronze}
     ports:
       - "5001:5432"
     volumes:
       - pgbronze:/var/lib/postgresql/data
+      - ./init/bronze.sql:/docker-entrypoint-initdb.d/10-bronze.sql:ro
+    networks:
+      cnbc_data:
+        aliases: [bronze]
   
   l2:
     image: postgres:17-alpine
     container_name: silver
-    restart: always
+    restart: "no"
     environment:
-      POSTGRES_USER: l2
-      POSTGRES_PASSWORD: l2admin
-      POSTGRES_DB: silver
+      POSTGRES_USER: ${SILVER_DB_USER:-l2}
+      POSTGRES_PASSWORD: ${SILVER_DB_PASSWORD:?Set SILVER_DB_PASSWORD in .env}
+      POSTGRES_DB: ${SILVER_DB_NAME:-silver}
     ports:
       - "5002:5432"
     volumes:
       - pgsilver:/var/lib/postgresql/data
+      - ./init/silver.sql:/docker-entrypoint-initdb.d/10-silver.sql:ro
+    networks:
+      cnbc_data:
+        aliases: [silver]
 
   l3:
     image: postgres:17-alpine
     container_name: gold
-    restart: always
+    restart: "no"
     environment:
-      POSTGRES_USER: l3
-      POSTGRES_PASSWORD: l3admin
-      POSTGRES_DB: gold
+      POSTGRES_USER: ${GOLD_DB_USER:-l3}
+      POSTGRES_PASSWORD: ${GOLD_DB_PASSWORD:?Set GOLD_DB_PASSWORD in .env}
+      POSTGRES_DB: ${GOLD_DB_NAME:-gold}
     ports:
       - "5003:5432"
     volumes:
       - pggold:/var/lib/postgresql/data
+      - ./init/gold.sql:/docker-entrypoint-initdb.d/10-gold.sql:ro
+    networks:
+      cnbc_data:
+        aliases: [gold]
 
 volumes:
   pgbronze:
   pgsilver:
   pggold:
+
+networks:
+  cnbc_data:
+    name: cnbc_pipeline_net
