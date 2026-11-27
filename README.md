@@ -246,13 +246,31 @@ Set up:
    supergroup id is negative. In a group with privacy mode on, a bot only sees
    commands addressed to it, so send `/start@your_bot_name`.
 
-4. Put both values in the VPS `.env` (mode 0600) and restart the Airflow services:
+4. Write both into the VPS `.env` with `scripts/set_env_secret.sh`, which reads
+   the value from stdin so it never appears in an argument list or in shell
+   history, replaces any existing line for the same key, keeps mode 0600, and
+   reports only the length:
 
 ```bash
-printf 'TELEGRAM_BOT_TOKEN=%s\n' '<token>' >> .env
-printf 'TELEGRAM_CHAT_ID=%s\n'  '<chat id>' >> .env
+printf '%s' '<token>'   | ./scripts/set_env_secret.sh TELEGRAM_BOT_TOKEN
+printf '%s' '<chat id>' | ./scripts/set_env_secret.sh TELEGRAM_CHAT_ID
+```
+
+   From a laptop the value can be piped straight through, so it is never
+   displayed at all:
+
+```bash
+pbpaste | ssh home-server 'cd /home/yapuss/cnbc_indonesia_crawler && \
+  bash scripts/set_env_secret.sh TELEGRAM_BOT_TOKEN'
+```
+
+5. Recreate the Airflow services. `restart` is not enough: container
+   environments are fixed at creation, and the compose file injects `.env`
+   through `env_file`, so a new variable needs the container replaced.
+
+```bash
 docker compose --env-file .env -f docker-compose.yaml -f docker-compose.vps.yaml \
-  restart airflow-worker airflow-scheduler airflow-dag-processor
+  up -d --no-deps --force-recreate airflow-scheduler airflow-dag-processor airflow-worker
 ```
 
 Verify without waiting for a failure:
