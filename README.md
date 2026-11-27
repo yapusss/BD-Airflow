@@ -202,6 +202,52 @@ identical input to the same model and prompt version produces near-identical
 output, so a third attempt mostly pays again for the same failure. Quarantined
 articles are reported as a `pipeline_health` warning, never dropped silently.
 
+## Notifications
+
+The health guards decide *that* something is wrong; `dags/script/notify.py` is
+how that leaves the machine. Without it a failure is a red task in the Airflow
+UI, which is only loud if somebody is looking.
+
+`on_failure_callback` is set in the DAG's `default_args`, so every task is
+covered, including each mapped crawl instance. Two behaviours are deliberate:
+
+- A message is sent only on a task's **last** attempt. A transient failure that
+  succeeds on retry stays quiet. `TELEGRAM_NOTIFY_EVERY_ATTEMPT=true` overrides
+  this. If the attempt counts cannot be read, it notifies: a missed alert is
+  worse than a spare one.
+- The notifier swallows its own exceptions. A dead bot, a wrong chat id or an
+  unreachable Telegram logs a line and returns; it can never turn a warning
+  into a second unrelated failure, nor fail the task it is reporting on.
+
+The bot token sits in the request URL, so every log line that could carry it is
+passed through a redaction step first -- `requests` puts the full URL in its
+exception text, and a provider error body can echo it back.
+
+Set up:
+
+1. Message `@BotFather`, `/newbot`, keep the token.
+2. Send your new bot any message, then open
+   `https://api.telegram.org/bot<TOKEN>/getUpdates` and read `result[0].message.chat.id`.
+3. Put both in the VPS `.env` (mode 0600) and restart the Airflow services:
+
+```bash
+printf 'TELEGRAM_BOT_TOKEN=%s\n' '<token>' >> .env
+printf 'TELEGRAM_CHAT_ID=%s\n'  '<chat id>' >> .env
+docker compose --env-file .env -f docker-compose.yaml -f docker-compose.vps.yaml \
+  restart airflow-worker airflow-scheduler airflow-dag-processor
+```
+
+Verify without waiting for a failure:
+
+```bash
+docker compose --env-file .env -f docker-compose.yaml -f docker-compose.vps.yaml \
+  exec -T -w /opt/airflow/dags airflow-worker python -c \
+  "from script.notify import send_telegram; print(send_telegram('test from the pipeline'))"
+```
+
+`TELEGRAM_NOTIFY_WARNINGS=true` additionally sends a digest when
+`pipeline_health` is degraded rather than broken.
+
 ## Backups
 
 `scripts/backup_databases.sh` dumps Bronze, Silver and Gold with `pg_dump -Fc`,

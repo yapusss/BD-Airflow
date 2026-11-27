@@ -4,6 +4,7 @@ from airflow import DAG
 from airflow.operators.python import PythonOperator
 from script.main import (crawl_to_bronze,export_bronze_task,preprocess_to_silver,
                          analyze_to_gold,build_report_task,pipeline_health_task)
+from script.notify import notify_failure
 from script.sources import enabled_sources
 
 JAKARTA_TZ = pendulum.timezone("Asia/Jakarta")
@@ -20,7 +21,11 @@ with DAG(
     # well inside that window or it blocks the next schedule.
     dagrun_timeout=timedelta(hours=4),
     max_active_runs=1,tags=["news","multi-source","bronze-silver-gold"]+SOURCES,
-    default_args={"retries":2,"retry_delay":timedelta(minutes=2),"retry_exponential_backoff":True,"max_retry_delay":timedelta(minutes=10)},
+    # on_failure_callback fires per task. script.notify holds the message until
+    # the last attempt, so a blip that heals on retry stays quiet, and it
+    # swallows its own errors so a dead notifier cannot fail a task.
+    default_args={"retries":2,"retry_delay":timedelta(minutes=2),"retry_exponential_backoff":True,
+                  "max_retry_delay":timedelta(minutes=10),"on_failure_callback":notify_failure},
 ) as dag:
     # One mapped task instance per source: an outlet that changes its layout or
     # blocks the crawler fails only its own instance, and can be retried alone.

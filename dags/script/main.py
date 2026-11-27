@@ -4,7 +4,8 @@ import json, os
 from pathlib import Path
 from script.analysis import analyze_pending
 from script.crawler import crawl_raw
-from script.health import assert_crawl_healthy, report as report_health
+from script.health import assert_crawl_healthy, evaluate_snapshot, report as report_health
+from script.notify import notify_health
 from script.sources import enabled_sources, get_source
 from script.preprocessing import transform_record
 from script.relevance import classify_ai_relevance
@@ -58,7 +59,13 @@ def analyze_to_gold():
 def pipeline_health_task():
     """Final gate: read the warehouse and fail when the pipeline is quietly
     broken rather than reporting a successful run that wrote nothing."""
-    return report_health(fetch_health_snapshot())
+    snapshot=fetch_health_snapshot()
+    problems,warnings=evaluate_snapshot(snapshot)
+    # Send the digest before report_health raises on a problem, so a broken
+    # pipeline produces the detailed digest as well as the failure message.
+    notify_health({**snapshot,"problems":problems,"warnings":warnings,
+                   "status":"broken" if problems else ("degraded" if warnings else "ok")})
+    return report_health(snapshot)
 
 def build_report_task():
     result=build_report(Path(os.getenv("ANALYSIS_OUTPUT_DIR","/opt/airflow/output")))
