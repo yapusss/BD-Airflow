@@ -21,7 +21,8 @@ def metrics(**over):
 def snapshot(**over):
     base = {"sources": [{"source": "cnbc_indonesia", "rows": 500, "hours_since_last": 2.0}],
             "bronze_rows": 500, "silver_rows": 500, "silver_relevant": 60, "gold_rows": 60,
-            "relevant_unanalyzed": 0, "errors_24h": {}, "cost_today_usd": 0.0, "budget_usd": 0.03}
+            "relevant_unanalyzed": 0, "errors_24h": {}, "cost_today_usd": 0.0, "budget_usd": 0.03,
+            "quarantined_articles": 0}
     base.update(over); return base
 
 
@@ -116,6 +117,12 @@ class TestSnapshotEvaluation(unittest.TestCase):
     def test_unanalysed_relevant_articles_are_surfaced(self):
         _, warnings = evaluate_snapshot(snapshot(relevant_unanalyzed=40))
         self.assertTrue(any("awaiting analysis" in w for w in warnings))
+
+    def test_quarantined_articles_warn_with_the_way_out(self):
+        """Skipped, not dropped: the warning has to say how to retry them."""
+        problems, warnings = evaluate_snapshot(snapshot(quarantined_articles=3))
+        self.assertEqual(problems, [])
+        self.assertTrue(any("quarantined" in w and "AI_PROMPT_VERSION" in w for w in warnings))
 
     def test_recent_pipeline_errors_are_surfaced(self):
         _, warnings = evaluate_snapshot(snapshot(errors_24h={"crawl:cnn_indonesia": 3}))

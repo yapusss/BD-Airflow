@@ -97,6 +97,14 @@ def evaluate_snapshot(snap: dict) -> tuple[list[str], list[str]]:
     if unanalyzed:
         warnings.append(f"{unanalyzed} AI-relevant article(s) awaiting analysis")
 
+    # Quarantined articles are skipped, not dropped. Surfacing them is what
+    # keeps that an operational decision rather than a silent loss.
+    quarantined = snap.get("quarantined_articles", 0)
+    if quarantined:
+        warnings.append(
+            f"{quarantined} article version(s) quarantined after repeated billed attempts "
+            f"with no result; bump AI_PROMPT_VERSION or the model to retry them")
+
     for stage, count in (snap.get("errors_24h") or {}).items():
         warnings.append(f"{count} pipeline error(s) in the last 24h at stage {stage}")
     return problems, warnings

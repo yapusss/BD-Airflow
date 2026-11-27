@@ -61,14 +61,78 @@ def persist_silver_batch(records):
     VALUES %s ON CONFLICT(urlhash) DO UPDATE SET url=EXCLUDED.url,source=EXCLUDED.source,title=EXCLUDED.title,content_clean=EXCLUDED.content_clean,published_at=EXCLUDED.published_at,tag=EXCLUDED.tag,author=EXCLUDED.author,is_ai_relevant=EXCLUDED.is_ai_relevant,relevance_signals=EXCLUDED.relevance_signals,content_hash=EXCLUDED.content_hash,preprocessing_version=EXCLUDED.preprocessing_version,quality_issues=EXCLUDED.quality_issues,processed_at=now()"""
     with db("SILVER") as c,c.cursor() as q: execute_values(q,sql,rows,template="(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)"); return q.rowcount
 
+ANALYSIS_FIELDS=["urlhash","url","title","content_clean","content_hash","published_at","source"]
+
+def max_paid_attempts()->int:
+    """Paid Groq calls allowed per article version before it is left alone.
+
+    Low on purpose. Requests go out at temperature 0, so re-sending identical
+    input to the same model and prompt version yields near-identical output: a
+    third attempt has almost no expected value and simply pays again for the
+    same validation failure while occupying one of AI_MAX_ARTICLES_PER_RUN
+    slots. One retry is enough to absorb a transient provider hiccup.
+
+    0 disables the cap.
+    """
+    try: return int(os.getenv("AI_MAX_PAID_ATTEMPTS","") or 2)
+    except ValueError: return 2
+
+def select_analysis_candidates(rows,done,exhausted,version,model,taxonomy):
+    """Pure candidate filter, kept separate from its queries so the quarantine
+    rule is testable without a database.
+
+    `done` holds the full analysis key, so an article re-analysed under a new
+    version is correctly a candidate again. `exhausted` is keyed only by
+    (urlhash, content_hash): it means "this article version has been paid for
+    repeatedly and produced nothing".
+    """
+    out=[]
+    for r in rows:
+        record=dict(zip(ANALYSIS_FIELDS,r))
+        if (r[0],r[4],version,model,taxonomy) in done: continue
+        if (r[0],r[4]) in exhausted: continue
+        out.append(record)
+    return out
+
+def fetch_exhausted_analysis_targets(attempts=None):
+    """(urlhash, content_hash) pairs that have been billed `attempts` times for
+    the current model and prompt version without producing an analysis row.
+
+    Derived from api_usage rather than a counter column: api_usage already
+    records one row per *billed* request, keyed by content_hash and tagged with
+    model_name and prompt_version. That means the quarantine clears itself the
+    moment the model or AI_PROMPT_VERSION changes -- precisely when an article
+    deserves a fresh chance -- with no migration and no manual cleanup.
+
+    Requests that failed with an HTTP error never reach api_usage, so they are
+    not counted here; they cost nothing and should not consume the quota.
+    """
+    cap=max_paid_attempts() if attempts is None else attempts
+    if cap<=0: return set()
+    if os.getenv("AI_ANALYSIS_MODE","mock").lower()!="api": return set()
+    model=os.getenv("AI_MODEL",""); prompt=os.getenv("AI_PROMPT_VERSION","v1")
+    if not model: return set()
+    with db("GOLD") as g, g.cursor() as q:
+        q.execute("""SELECT u.urlhash,u.content_hash FROM api_usage u
+                     WHERE u.model_name=%s AND u.prompt_version=%s
+                       AND NOT EXISTS (SELECT 1 FROM article_analysis a
+                                       WHERE a.urlhash=u.urlhash AND a.content_hash=u.content_hash)
+                     GROUP BY u.urlhash,u.content_hash HAVING count(*)>=%s""",
+                  (model,prompt,cap))
+        return {(r[0],r[1]) for r in q.fetchall()}
+
 def fetch_analysis_candidates():
     with db("SILVER") as s, db("GOLD") as g:
         with s.cursor() as q:q.execute("SELECT urlhash,url,title,content_clean,content_hash,published_at,source FROM articles_clean WHERE is_ai_relevant ORDER BY published_at NULLS LAST"); rows=q.fetchall()
         with g.cursor() as q:q.execute("SELECT urlhash,content_hash,analysis_version,model_name,taxonomy_version FROM article_analysis"); done=set(q.fetchall())
-    fields=["urlhash","url","title","content_clean","content_hash","published_at","source"]
+    exhausted=fetch_exhausted_analysis_targets()
+    fields=ANALYSIS_FIELDS
     mode=os.getenv("AI_ANALYSIS_MODE","mock").lower(); model=(f"{os.getenv('AI_PROVIDER','')}:{os.getenv('AI_MODEL','')}" if mode=="api" else "local_keyword_mock_v1")
     version=f"{os.getenv('ANALYSIS_VERSION','v1')}:{os.getenv('AI_PROMPT_VERSION','v1')}"; taxonomy=os.getenv("TAXONOMY_VERSION","v1")
-    candidates=[dict(zip(fields,r)) for r in rows if (r[0],r[4],version,model,taxonomy) not in done]
+    candidates=select_analysis_candidates(rows,done,exhausted,version,model,taxonomy)
+    if exhausted:
+        print(f"[analysis] {len(exhausted)} article version(s) left alone after "
+              f"{max_paid_attempts()} billed attempt(s) with no result")
     if candidates:
         with db("GOLD") as g,g.cursor() as q:
             execute_values(q,"INSERT INTO analysis_jobs(urlhash,content_hash,stage,status) VALUES %s ON CONFLICT(urlhash,content_hash,stage) DO UPDATE SET status='pending',error_message=NULL,updated_at=now()",
@@ -169,6 +233,7 @@ def fetch_health_snapshot():
     return {"sources":sources,"bronze_rows":bronze_rows,"silver_rows":silver_rows,
             "silver_relevant":silver_relevant,"gold_rows":gold_rows,
             "relevant_unanalyzed":len(relevant-analysed),"errors_24h":errors,
+            "quarantined_articles":len(fetch_exhausted_analysis_targets()),
             "cost_today_usd":round(fetch_today_api_cost(),6),
             "budget_usd":float(_os.getenv("AI_DAILY_BUDGET_USD","0") or 0)}
 

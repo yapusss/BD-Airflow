@@ -177,6 +177,31 @@ worker image. Nothing touches the network or a database. See `tests/README.md`.
 python -m unittest discover -s tests -t .
 ```
 
+### Repeatedly failing analyses
+
+`_validate_result` runs *after* the Groq request has been sent, billed and
+recorded in `api_usage`. A rejected response therefore costs money and leaves
+the article a candidate, so it would be paid for again on every later run while
+occupying one of the `AI_MAX_ARTICLES_PER_RUN` slots.
+
+`AI_MAX_PAID_ATTEMPTS` (default 2) caps that. The attempt count is derived from
+`api_usage` rather than a counter column: that table already holds one row per
+billed request, keyed by `content_hash` and tagged with `model_name` and
+`prompt_version`. Three consequences worth knowing:
+
+- The quarantine is per article *version*. A re-crawled or corrected body is a
+  new `content_hash` and gets its own quota.
+- It clears itself when `AI_MODEL` or `AI_PROMPT_VERSION` changes, which is
+  exactly when a previously hopeless article deserves another try. No migration,
+  no manual cleanup.
+- Requests that failed with an HTTP error never reach `api_usage`, so they cost
+  nothing and do not consume the quota.
+
+The default is low because requests go out at `temperature: 0`. Re-sending
+identical input to the same model and prompt version produces near-identical
+output, so a third attempt mostly pays again for the same failure. Quarantined
+articles are reported as a `pipeline_health` warning, never dropped silently.
+
 ## Backups
 
 `scripts/backup_databases.sh` dumps Bronze, Silver and Gold with `pg_dump -Fc`,
@@ -191,6 +216,20 @@ in part be re-crawled.
 Installed as a cron job for `yapuss` at 19:30 UTC (02:30 WIB), between
 scheduled DAG runs, wrapped in `flock` so two never overlap, logging to
 `cnbc_backups/backup.log`.
+
+The dumps sit on the same single NVMe as the databases, so they cover logical
+loss -- a bad migration, an accidental `DROP`, a deleted Docker volume, table
+corruption -- but not the loss of the host or its disk. The host has no second
+disk, so an off-machine copy has to leave it. `scripts/pull_backups.sh`, run
+from a laptop, copies the newest set over the Cloudflare tunnel and verifies it
+byte-for-byte against the server before trusting it:
+
+```bash
+./scripts/pull_backups.sh            # newest set, into ~/cnbc_backups
+./scripts/pull_backups.sh 20261127T073538Z   # a specific set
+```
+
+It never deletes anything; a set is about 2 MB.
 
 Restoring one layer into a scratch database to check a dump:
 
