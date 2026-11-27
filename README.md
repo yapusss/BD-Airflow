@@ -174,8 +174,17 @@ Standard library `unittest`, so the suite runs unchanged inside the Airflow
 worker image. Nothing touches the network or a database. See `tests/README.md`.
 
 ```bash
-python -m unittest discover -s tests -t .
+python -m unittest discover -s tests -t .                  # locally
+
+docker run --rm --entrypoint python \
+  -v "$PWD/tests:/opt/airflow/tests:ro" -v "$PWD/dags:/opt/airflow/dags:ro" \
+  -w /opt/airflow cnbc-airflow:3.3.2 -m unittest discover -s tests -t .
 ```
+
+The second form runs against the production image without touching the running
+services. `tests/` is deliberately not copied into a live container: it is not
+one of the bind-mounted directories, so it would vanish on the next
+`--force-recreate`.
 
 ### Repeatedly failing analyses
 

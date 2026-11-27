@@ -8,9 +8,17 @@ image as-is — no pytest, no extra dependency to keep pinned.
 python -m unittest discover -s tests -t .
 
 # against the image that actually runs in production
-docker compose --env-file .env -f docker-compose.yaml -f docker-compose.vps.yaml \
-  exec -T -w /opt/airflow airflow-worker python -m unittest discover -s tests -t .
+docker run --rm --entrypoint python \
+  -v "$PWD/tests:/opt/airflow/tests:ro" -v "$PWD/dags:/opt/airflow/dags:ro" \
+  -w /opt/airflow cnbc-airflow:3.3.2 -m unittest discover -s tests -t .
 ```
+
+A throwaway container, not `compose exec`: only `dags`, `logs`, `plugins`,
+`config` and `output` are bind-mounted into the running services, so anything
+copied into a live container's `/opt/airflow/tests` is part of its writable
+layer and disappears the next time the container is recreated. Mounting the
+host directory read-only keeps the suite reproducible and leaves the running
+services untouched.
 
 No test touches the network or a database.
 
