@@ -143,11 +143,79 @@ The crawler's DOM selectors can need adjustment if CNBC changes its page layout 
 
 Bronze and Silver accept only absolute URLs whose hostname is listed in a registered `SourceSpec` (see "News sources"); originally that was `cnbcindonesia.com` and `www.cnbcindonesia.com` alone. Discovery, article detail extraction, and repository persistence all enforce this allowlist. This prevents an unrelated publisher linked from a CNBC page from being stored as CNBC. The optional legacy migration applies the same hostname restriction; its `source` label alone is not proof of the URL's publisher. On 18 November 2026, cleanup removed 96 legacy Gizmologi records from Bronze and Silver, 26 related Gold analyses, 13 jobs, and 14 errors. Backups are in `/home/yapuss/cnbc_backups/20261118T072453Z_{bronze,silver,gold}.dump`; `result.json` and reports were regenerated. `api_usage` retains its history. Final layer counts after mock cleanup: Bronze 139, Silver 139, Gold 17; every Gold row is `groq:openai/gpt-oss-20b`, and no external URL remains in Bronze or Silver. There are 43 API ledger rows totaling USD 0.014298; today's total is USD 0.004726, below the USD 0.01 cap. The report includes model counts so future mock/API mixtures are visible.
 
+## Health checks
+
+The pipeline's failure mode is not a crash, it is a successful run that wrote
+nothing: a listing changes markup, every selector misses, Bronze gains zero
+rows and every task reports success. `dags/script/health.py` exists to make
+that state loud.
+
+Per source, inside `crawl_to_bronze`, after Bronze has been written:
+
+| Condition | Effect |
+| --- | --- |
+| listing returned fewer than `CRAWL_MIN_LINKS` (1) article links | fails that source only |
+| more than `CRAWL_MAX_FAILURE_RATIO` (0.5) of article pages failed to extract, over at least `CRAWL_FAILURE_MIN_SAMPLE` (5) attempts | fails that source only |
+| some article pages failed, or a walk hit the page ceiling | warning |
+
+The ratio needs that sample floor: CNN routinely has only a couple of
+genuinely new articles in a run, and two of them failing is 100%.
+
+A final `pipeline_health` task reads all three layers and fails when a source
+has produced nothing for `PIPELINE_STALE_HOURS` (48) or Silver has fallen
+below `SILVER_MIN_COVERAGE` (0.9) of Bronze. It only warns on states that are
+by design -- the daily AI budget being spent, articles awaiting analysis,
+errors recorded in the last 24h -- because a check that fails on normal
+operation gets ignored.
+
+## Tests
+
+Standard library `unittest`, so the suite runs unchanged inside the Airflow
+worker image. Nothing touches the network or a database. See `tests/README.md`.
+
+```bash
+python -m unittest discover -s tests -t .
+```
+
+## Backups
+
+`scripts/backup_databases.sh` dumps Bronze, Silver and Gold with `pg_dump -Fc`,
+proves each dump is readable with `pg_restore --list`, writes the newest
+timestamp to `cnbc_backups/LATEST` and keeps `RETENTION_DAYS` (14) dated sets.
+`pg_dump` is read-only against the source databases.
+
+Gold is the reason this exists: `article_analysis` rows were paid for at the
+Groq API and cannot be regenerated for free, unlike Bronze and Silver which can
+in part be re-crawled.
+
+Installed as a cron job for `yapuss` at 19:30 UTC (02:30 WIB), between
+scheduled DAG runs, wrapped in `flock` so two never overlap, logging to
+`cnbc_backups/backup.log`.
+
+Restoring one layer into a scratch database to check a dump:
+
+```bash
+docker exec gold psql -U "$GOLD_DB_USER" -d postgres -c "CREATE DATABASE restore_check"
+docker exec -i gold pg_restore -U "$GOLD_DB_USER" -d restore_check --no-owner \
+  < /home/yapuss/cnbc_backups/$(cat /home/yapuss/cnbc_backups/LATEST)/gold.dump
+docker exec gold psql -U "$GOLD_DB_USER" -d restore_check -tAc "select count(*) from article_analysis"
+```
+
 ## Deployment VPS
 
 The operational instance is deployed at `/home/yapuss/cnbc_indonesia_crawler` on the VPS. It uses `docker-compose.vps.yaml` and `db/docker-compose.vps.yaml` overlays: services restart after host reboot, the Airflow worker is limited to two processes, and the web UI binds only to the VPS Tailscale address. PostgreSQL ports bind to VPS loopback only and can be reached from a laptop through SSH port forwarding.
 
 - Airflow UI: `http://100.88.221.38:8080` (connect to the same Tailscale network first).
+- Shell access has two independent paths. Tailscale (`ssh yapuss@100.88.221.38`)
+  needs that network; where it is blocked or logged out, the Cloudflare tunnel
+  works from anywhere: `ssh home-server`, defined in `~/.ssh/config` as
+  `ressh.yavuzz.online` with `ProxyCommand cloudflared access ssh`. Document
+  both -- a runbook with only the Tailscale path locks out anyone whose network
+  blocks it.
+- `dags/script/` is owned by uid 50000 (the Airflow user) and `yapuss` has no
+  passwordless sudo, so `scp` into it is refused. Write through the container
+  that bind-mounts it, which also keeps ownership right:
+  `docker exec -i -u 50000 <worker> sh -c "cat > /opt/airflow/dags/script/x.py" < x.py`
 - The admin username and generated password are stored in the VPS `.env`; that file is mode `0600`. To retrieve the password on the VPS, run `grep '^_AIRFLOW_WWW_USER_PASSWORD=' /home/yapuss/cnbc_indonesia_crawler/.env`.
 - The DAG is unpaused and runs at 00.00, 06.00, 12.00, and 18.00 WIB. The local DAG is paused to prevent duplicate scheduled runs.
 - Existing Bronze, Silver, and Gold rows were migrated from the development databases. The latest VPS smoke run completed all four tasks and produced the reports under `output/`.

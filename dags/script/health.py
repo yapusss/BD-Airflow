@@ -41,8 +41,11 @@ def assert_crawl_healthy(metrics: dict) -> list[str]:
             f"{source}: listing returned {links} article links; "
             f"the listing URL or article_path pattern has probably changed")
 
+    # A ratio needs a sample. CNN routinely has only a couple of genuinely new
+    # articles in a run; two of them failing is 100% and must not fail the task.
     max_ratio = _env_float("CRAWL_MAX_FAILURE_RATIO", 0.5)
-    if attempted and detail_failed / attempted > max_ratio:
+    min_sample = _env_int("CRAWL_FAILURE_MIN_SAMPLE", 5)
+    if attempted >= min_sample and detail_failed / attempted > max_ratio:
         raise RuntimeError(
             f"{source}: {detail_failed}/{attempted} article pages failed to extract "
             f"(> {max_ratio:.0%}); the body selectors have probably changed")

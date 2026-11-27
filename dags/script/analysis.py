@@ -40,6 +40,13 @@ def _schema():
 
 def _validate_result(result):
     if not isinstance(result,dict):raise ValueError("response_not_object")
+    # An empty topics list satisfies the response schema but used to be rejected
+    # here, after the request was already billed. The article then stayed a
+    # candidate and was paid for again on every later run. "other_ai" is the
+    # same catch-all the local baseline uses when no pattern matches, so fall
+    # back to it instead of discarding a response we have paid for.
+    if isinstance(result.get("topics"),list) and not result["topics"]:
+        result["topics"]=["other_ai"]
     if not result.get("topics") or any(topic not in {*TAXONOMY,"other_ai"} for topic in result["topics"]):raise ValueError("invalid_taxonomy")
     if result.get("sentiment") not in {"positive","negative","neutral"}:raise ValueError("invalid_sentiment")
     if not isinstance(result.get("entities"),list) or not isinstance(result.get("summary"),str) or not isinstance(result.get("needs_review"),bool):raise ValueError("invalid_response_fields")

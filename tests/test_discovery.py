@@ -10,8 +10,6 @@ import os, sys, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dags"))
-os.environ.setdefault("RESPECT_ROBOTS", "false")
-os.environ.setdefault("CRAWL_DELAY", "0")
 
 import requests
 from bs4 import BeautifulSoup
@@ -30,13 +28,24 @@ class WalkCase(unittest.TestCase):
     spec = get_source("cnbc_indonesia")
 
     def setUp(self):
+        # Set, never setdefault: these must not inherit whatever the ambient
+        # environment says, or the suite passes locally and fails in the image.
         os.environ["CRAWL_STALE_PAGES"] = "3"
         os.environ["CRAWL_PAGE_CEILING"] = "2000"
+        os.environ["CRAWL_DELAY"] = "0"
         self.fetched: list[str] = []
-        self._real = crawler.fetch_soup
+        self._real_fetch = crawler.fetch_soup
+        self._real_robots = crawler.robots_allows
+        self._real_delay = crawler.robots_delay
+        # These tests are about walk logic. Stubbing robots keeps them off the
+        # network whatever RESPECT_ROBOTS happens to be set to.
+        crawler.robots_allows = lambda session, spec, url: True
+        crawler.robots_delay = lambda session, spec: 0.0
 
     def tearDown(self):
-        crawler.fetch_soup = self._real
+        crawler.fetch_soup = self._real_fetch
+        crawler.robots_allows = self._real_robots
+        crawler.robots_delay = self._real_delay
 
     def walk(self, body, pages=0, known=None, needed=None):
         def fake(session, url):

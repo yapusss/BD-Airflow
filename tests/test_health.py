@@ -27,7 +27,8 @@ def snapshot(**over):
 
 class TestCrawlGuard(unittest.TestCase):
     def setUp(self):
-        for k in ("CRAWL_MIN_LINKS", "CRAWL_MAX_FAILURE_RATIO"): os.environ.pop(k, None)
+        for k in ("CRAWL_MIN_LINKS", "CRAWL_MAX_FAILURE_RATIO", "CRAWL_FAILURE_MIN_SAMPLE"):
+            os.environ.pop(k, None)
 
     def test_a_healthy_crawl_passes_without_warnings(self):
         self.assertEqual(assert_crawl_healthy(metrics()), [])
@@ -43,6 +44,17 @@ class TestCrawlGuard(unittest.TestCase):
         with self.assertRaises(RuntimeError) as cm:
             assert_crawl_healthy(metrics(detail_attempted=10, detail_failed=6))
         self.assertIn("body selectors", str(cm.exception))
+
+    def test_a_total_failure_on_a_tiny_sample_only_warns(self):
+        """CNN often has two genuinely new articles in a run. Both failing is
+        100% and must not fail the task on a sample that small."""
+        warns = assert_crawl_healthy(metrics(detail_attempted=2, detail_failed=2))
+        self.assertEqual(len(warns), 1)
+
+    def test_the_sample_floor_is_tunable(self):
+        os.environ["CRAWL_FAILURE_MIN_SAMPLE"] = "2"
+        with self.assertRaises(RuntimeError):
+            assert_crawl_healthy(metrics(detail_attempted=2, detail_failed=2))
 
     def test_a_few_extraction_failures_only_warn(self):
         warns = assert_crawl_healthy(metrics(detail_attempted=10, detail_failed=2))
