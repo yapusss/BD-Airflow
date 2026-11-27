@@ -226,9 +226,27 @@ exception text, and a provider error body can echo it back.
 Set up:
 
 1. Message `@BotFather`, `/newbot`, keep the token.
-2. Send your new bot any message, then open
-   `https://api.telegram.org/bot<TOKEN>/getUpdates` and read `result[0].message.chat.id`.
-3. Put both in the VPS `.env` (mode 0600) and restart the Airflow services:
+2. Open the bot in Telegram and send it any message. A bot cannot start a
+   conversation, so until you write to it first there is nothing to read.
+3. On the server, `scripts/telegram_chat_id.sh` prints the chat ids the bot can
+   see. It takes the token from `./.env`, an argument or `TELEGRAM_BOT_TOKEN`,
+   hands the URL to curl on stdin so the token stays out of the process list,
+   and never prints it:
+
+```bash
+./scripts/telegram_chat_id.sh                 # token read from ./.env
+./scripts/telegram_chat_id.sh '123456:ABC...' # or passed explicitly
+```
+
+   It also reports the two things that usually make this look broken: a
+   registered webhook, which keeps `getUpdates` permanently empty, and an
+   empty update queue, since Telegram discards updates after 24 hours.
+
+   A private chat id is positive and is your own user id. A group or
+   supergroup id is negative. In a group with privacy mode on, a bot only sees
+   commands addressed to it, so send `/start@your_bot_name`.
+
+4. Put both values in the VPS `.env` (mode 0600) and restart the Airflow services:
 
 ```bash
 printf 'TELEGRAM_BOT_TOKEN=%s\n' '<token>' >> .env
