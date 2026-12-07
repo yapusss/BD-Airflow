@@ -295,7 +295,7 @@ tests/test_*.py                  # test adapter baru
   - Sentimen: 65,9% sama dengan Groq, tidak ada kebalikan positif↔negatif.
   - Topik: Jaccard rata-rata 0,57, exact match 12%; F1 per topik 0,60–0,84. Model masih memberi terlalu banyak topik (mis. `ai_business` 40 vs 29, `machine_learning` 27 vs 13).
   - `needs_review` 85% — terlalu tinggi; aturan "topik dekat threshold (±0,1)" terlalu sensitif.
-- Tindak lanjut: `needs_review` sudah dituning (§13); jumlah topik masih berlebih; koreksi test set manusia; keputusan cutover setelah 1–2 minggu.
+- Tindak lanjut: `needs_review` dan floor topik sudah dituning (§13–14); topik berlebih perlu training ulang; koreksi test set manusia; keputusan cutover setelah 1–2 minggu.
 - Rollback: hapus `AI_SHADOW_MODE` dari `.env` dan `docker compose ... up -d` (image baru tetap kompatibel), atau `docker tag cnbc-airflow:3.3.2-pre-nlp cnbc-airflow:3.3.2` + kembalikan file dari backup.
 
 ## 13. Tuning `needs_review` (2026-12-07)
@@ -308,3 +308,13 @@ tests/test_*.py                  # test adapter baru
 - Backup: `.deploy_backups/pre-review-tuning-20261207T095806Z.tgz` (`local_nlp.py`, `.env`).
 - 41 baris shadow lama dihapus dan dihitung ulang (artikel split test, `NLP_SHADOW_SINCE=2026-12-04T10:18:34+00:00` hanya untuk run ini): 0 gagal, `needs_review` 85% → 19,5%; sentimen (65,9%) dan topik (Jaccard 0,565) tidak berubah.
 - Masih terbuka: model memberi terlalu banyak topik (`ai_business` 40 vs 29, `machine_learning` 27 vs 13) → perlu threshold per topik atau batas top-k, dituning di Colab.
+
+## 14. Tuning jumlah topik (2026-12-07)
+
+- Notebook `notebooks/tune_topics_colab.ipynb` (proyek NLP): 6 cara (floor, top-k, threshold per topik, kombinasinya) dinilai dengan cross-validation 5-fold × 10 ulangan pada 78 artikel val+test; dipilih dengan aturan 1-SE.
+- Hasil: **memangkas topik selalu menurunkan kecocokan dengan Groq** (top-k Jaccard 0,607; per-topik+top-k 0,548 vs sekarang 0,620). Topik berlebih (mis. `ai_business` 77/78 artikel, Groq 59) adalah masalah model, bukan threshold → perlu training ulang dengan data lebih banyak (label Groq produksi yang terus bertambah, dan/atau koreksi manusia).
+- Terbaik: floor 0,3 (Jaccard 0,633, ±1,6 SE di atas 0,4); hanya mengubah `ai_infrastructure` (threshold asli 0,15).
+- Kode: `select_topics(..., max_topics)`, env `NLP_MAX_TOPICS` (0 = tanpa batas) dan `NLP_TOPIC_THRESHOLDS` (JSON, menimpa thresholds.json; format salah → error).
+- `.env` VPS: `NLP_TOPIC_MIN_THRESHOLD=0.3`, `NLP_MAX_TOPICS=0`. Backup: `.deploy_backups/pre-topic-floor-20261207T105521Z.tgz`.
+- Shadow 41 artikel test dihitung ulang: Jaccard 0,565 → 0,576, exact match 12,2% → 14,6%, F1 `ai_infrastructure` 0,618 → 0,655; sentimen dan `needs_review` (19,5%) tetap; 0 gagal.
+- Berikutnya: ekspor ulang + training ulang topik/sentimen setelah 2–4 minggu label Groq baru terkumpul.
