@@ -28,4 +28,7 @@ No test touches the network or a database.
 | `test_health.py` | which conditions fail a task and which only warn |
 | `test_extraction.py` | article parsing against real saved pages (see `fixtures/README.md`) |
 | `test_notify.py` | Telegram delivery, token redaction, and that a broken notifier cannot fail a task |
+| `test_nlp_dataset_export.py` | Silver+Gold join, time-based split and stats for the NLP dataset export |
+| `test_local_nlp.py` | local NLP adapter helpers (summary, chunking, entity clean-up, topic floor, needs_review), shadow-mode switches, production/shadow separation in the report |
+| `test_ner_labeling.py` | NER teacher labelling: mention cleaning, span offsets, overlap rule, target order |
 | `test_analysis_validation.py` | what the paid analysis response must contain, and what is salvaged rather than rejected after billing |

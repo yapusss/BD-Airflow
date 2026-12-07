@@ -331,6 +331,48 @@ docker exec -i gold pg_restore -U "$GOLD_DB_USER" -d restore_check --no-owner \
 docker exec gold psql -U "$GOLD_DB_USER" -d restore_check -tAc "select count(*) from article_analysis"
 ```
 
+## Model NLP lokal (shadow mode)
+
+Pengganti analisis Groq yang berjalan di CPU worker, tanpa network dan tanpa biaya
+per artikel (`dags/script/local_nlp.py`). Latar belakang dan keputusan: `HANDOFF_MODEL_NLP.md`.
+
+| Output Gold | Sumber |
+| --- | --- |
+| `topics`, `sentiment` | IndoBERT multi-task hasil training Colab (`nlp-topic-sentiment-v1`); topik harus lolos `max(threshold, NLP_TOPIC_MIN_THRESHOLD)` |
+| `entities` | model NER publik `cahya/bert-base-indonesian-NER` + gazetteer produk/event/UU + filter kata umum |
+| `summary` | extractive: kalimat pembuka tanpa dateline |
+| `needs_review` | confidence sentimen < `MODEL_CONFIDENCE_THRESHOLD` atau topik dekat threshold |
+
+Mode:
+
+- **Shadow** (`AI_ANALYSIS_MODE=api`, `AI_SHADOW_MODE=local_nlp`): task `analyze_shadow` menganalisis artikel yang sama ke baris Gold terpisah (`model_name=NLP_MODEL_NAME`). Laporan, health check, dan Tableau tetap membaca baris produksi saja; `analysis_report.json` → `shadow` berisi kesepakatan model lokal vs produksi. Task ini tidak pernah menggagalkan run.
+- **Cutover**: `AI_ANALYSIS_MODE=local_nlp`. Groq tidak dipanggil; Tableau dan laporan otomatis membaca baris `nlp:`.
+- **Rollback**: kembali ke `api`. Baris lama tidak tertimpa karena `model_name` bagian dari primary key.
+
+Artefak model (tidak di git) di `./models`, di-mount read-only ke `/opt/airflow/models`:
+
+```
+models/
+  nlp-topic-sentiment-v1/            # dari nlp-models-v1.zip (notebook training, Colab)
+    encoder/  heads.pt  label_map.json  thresholds.json  inference_config.json
+  cahya-bert-base-indonesian-NER/    # diunduh sekali
+  gazetteer.json                     # opsional: {"PRODUCT": [...], "EVENT": [...], "LAW": [...]}
+```
+
+Mengunduh model NER publik sekali di host (butuh internet), dikunci pada satu revisi:
+
+```bash
+REV=a3a3fa494cf7555ef87f446af5e826de3ed181c0   # revisi yang dipakai di VPS sejak 2026-12-07
+D=models/cahya-bert-base-indonesian-NER; mkdir -p $D
+for f in config.json pytorch_model.bin special_tokens_map.json tokenizer_config.json vocab.txt; do
+  curl -sSfL -o $D/$f "https://huggingface.co/cahya/bert-base-indonesian-NER/resolve/$REV/$f"; done
+chmod -R a+rX models
+```
+
+`nlp-topic-sentiment-v1/` diekstrak dari `nlp-models-v1.zip`; cocokkan SHA-256 dengan `manifest.json` di zip.
+
+Image memasang `torch` (CPU-only) dan `transformers` 5.x dari `requirements-nlp.txt`; build ulang image setelah mengubahnya. Pemakaian RAM saat task berjalan ±1,5 GB (dua model BERT-base).
+
 ## Deployment VPS
 
 The operational instance is deployed at `/home/yapuss/cnbc_indonesia_crawler` on the VPS. It uses `docker-compose.vps.yaml` and `db/docker-compose.vps.yaml` overlays: services restart after host reboot, the Airflow worker is limited to two processes, and the web UI binds only to the VPS Tailscale address. PostgreSQL ports bind to VPS loopback only and can be reached from a laptop through SSH port forwarding.

@@ -1,4 +1,9 @@
-"""Export curated multi-source/Groq data from separate Silver and Gold databases for Tableau."""
+"""Export curated multi-source production analysis from separate Silver and Gold databases for Tableau.
+
+Only rows of the production model are exported (`primary_model_prefix`:
+`groq:` in api mode, NLP_MODEL_NAME in local_nlp mode), so shadow-mode rows
+never appear twice in Tableau and a cutover needs no change here.
+"""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +19,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from script.repository import db
+from script.repository import db, primary_model_prefix
 from script.crawler import source_for_url
 from script.sources import ALL_ALLOWED_HOSTS, SOURCES
 
@@ -50,11 +55,13 @@ def export(output):
     silver_by_key = {(r["urlhash"].strip(), r["content_hash"].strip()): r for r in silver}
     selected = {}
     unmatched = 0
-    excluded_non_groq = 0
+    excluded_other_model = 0
     excluded_domain = 0
+    prefix = primary_model_prefix()
+    is_production = (lambda name: name.startswith(prefix)) if prefix.endswith(":") else (lambda name: name == prefix)
     for row in gold:
-        if not row["model_name"].startswith("groq:"):
-            excluded_non_groq += 1
+        if not is_production(row["model_name"]):
+            excluded_other_model += 1
             continue
         aid = row["urlhash"].strip()
         match = silver_by_key.get((aid, row["content_hash"].strip()))
@@ -102,7 +109,7 @@ def export(output):
         current["estimated_cost_usd"] += item["estimated_cost_usd"]
     usage_daily = [dict(zip(("usage_date_wib", "provider", "model_name"), key), **totals) for key, totals in sorted(by_day.items())]
     dates = sorted(x["published_date_wib"] for x in articles if x["published_date_wib"])
-    manifest = {"generated_at_utc": datetime.now(timezone.utc).isoformat(), "source_mode": "groq_api", "article_count": len(articles), "topic_link_count": len(topics), "entity_link_count": len(entities), "zero_entity_article_count": sum(x["entity_count"] == 0 for x in articles), "unmatched_version_count": unmatched, "excluded_non_groq_count": excluded_non_groq, "excluded_domain_count": excluded_domain, "missing_published_date_count": len(articles) - len(dates), "date_min_wib": dates[0] if dates else None, "date_max_wib": dates[-1] if dates else None, "articles_by_source": {k: sum(1 for x in articles if x["source"] == k) for k in sorted({x["source"] for x in articles})}, "schema_version": "2"}
+    manifest = {"generated_at_utc": datetime.now(timezone.utc).isoformat(), "source_mode": {"api": "groq_api"}.get(os.getenv("AI_ANALYSIS_MODE", "mock").lower(), os.getenv("AI_ANALYSIS_MODE", "mock").lower()), "model_filter": prefix, "article_count": len(articles), "topic_link_count": len(topics), "entity_link_count": len(entities), "zero_entity_article_count": sum(x["entity_count"] == 0 for x in articles), "unmatched_version_count": unmatched, "excluded_non_groq_count": excluded_other_model, "excluded_other_model_count": excluded_other_model, "excluded_domain_count": excluded_domain, "missing_published_date_count": len(articles) - len(dates), "date_min_wib": dates[0] if dates else None, "date_max_wib": dates[-1] if dates else None, "articles_by_source": {k: sum(1 for x in articles if x["source"] == k) for k in sorted({x["source"] for x in articles})}, "schema_version": "2"}
     if len({x["article_id"] for x in articles}) != len(articles):
         raise RuntimeError("Duplicate article_id in export")
     output = Path(output)

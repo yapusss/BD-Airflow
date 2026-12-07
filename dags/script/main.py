@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json, os
 from pathlib import Path
-from script.analysis import analyze_pending
+from script.analysis import analyze_pending, analyze_shadow
 from script.crawler import crawl_raw
 from script.health import assert_crawl_healthy, evaluate_snapshot, report as report_health
 from script.notify import notify_health
@@ -55,6 +55,13 @@ def analyze_to_gold():
     written=metrics.get("written",0) if metrics.get("mode")=="api" else persist_gold_batch(records)
     result={**metrics,"written":written}
     print(json.dumps({"task":"analyze_to_gold",**result})); return result
+
+def analyze_shadow_task():
+    """Shadow mode (AI_SHADOW_MODE=local_nlp): the local model analyses the
+    same articles as production into its own Gold rows, for comparison.
+    Never fails the run; problems are logged and counted in the health digest."""
+    result=analyze_shadow()
+    print(json.dumps({"task":"analyze_shadow",**result},default=str)); return result
 
 def pipeline_health_task():
     """Final gate: read the warehouse and fail when the pipeline is quietly

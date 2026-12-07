@@ -8,3 +8,6 @@ plugins/
 output/
 **/__pycache__/
 *.py[cod]
+
+# Local NLP model artefacts: large binaries, mounted at runtime.
+models/

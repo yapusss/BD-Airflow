@@ -11,3 +11,6 @@ output/*
 dags/script/result.json
 .deploy_backups/
 tests/fixtures/*.html.gz.new
+
+# Local NLP model artefacts: large binaries, mounted at runtime.
+models/

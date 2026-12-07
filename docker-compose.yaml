@@ -82,6 +82,8 @@ x-airflow-common:
     - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
     - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
     - ${AIRFLOW_PROJ_DIR:-.}/output:/opt/airflow/output
+    # Local NLP model artefacts, read-only (see README, 'Model NLP lokal').
+    - ${AIRFLOW_PROJ_DIR:-.}/models:/opt/airflow/models:ro
   user: "${AIRFLOW_UID:-50000}:0"
   networks:
     - default

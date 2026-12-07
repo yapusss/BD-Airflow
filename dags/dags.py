@@ -3,7 +3,7 @@ import pendulum
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 from script.main import (crawl_to_bronze,export_bronze_task,preprocess_to_silver,
-                         analyze_to_gold,build_report_task,pipeline_health_task)
+                         analyze_to_gold,analyze_shadow_task,build_report_task,pipeline_health_task)
 from script.notify import notify_failure
 from script.sources import enabled_sources
 
@@ -39,7 +39,12 @@ with DAG(
     export=PythonOperator(task_id="export_bronze_json",python_callable=export_bronze_task,execution_timeout=timedelta(minutes=10))
     silver=PythonOperator(task_id="preprocess_to_silver",python_callable=preprocess_to_silver,execution_timeout=timedelta(minutes=20))
     gold=PythonOperator(task_id="analyze_to_gold",python_callable=analyze_to_gold,execution_timeout=timedelta(minutes=30))
+    # Shadow mode: local NLP model next to production (AI_SHADOW_MODE=local_nlp).
+    # A no-op in seconds when disabled; never raises, so it cannot block the
+    # report. retries=0: a retry would only reload the models to redo the same work.
+    shadow=PythonOperator(task_id="analyze_shadow",python_callable=analyze_shadow_task,
+                          execution_timeout=timedelta(minutes=30),retries=0)
     report=PythonOperator(task_id="build_report",python_callable=build_report_task,execution_timeout=timedelta(minutes=10))
     health=PythonOperator(task_id="pipeline_health",python_callable=pipeline_health_task,
                           execution_timeout=timedelta(minutes=5),retries=0)
-    crawl >> export >> silver >> gold >> report >> health
+    crawl >> export >> silver >> gold >> shadow >> report >> health

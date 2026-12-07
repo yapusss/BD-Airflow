@@ -4,7 +4,11 @@ import json,os,re,time
 from datetime import datetime,timezone
 import requests
 from script.repository import (fetch_analysis_candidates,save_failed_jobs,mark_analysis_processing,
-    mark_analysis_pending,fetch_today_api_cost,record_api_usage,persist_gold_batch)
+    mark_analysis_pending,fetch_today_api_cost,record_api_usage,persist_gold_batch,save_pipeline_errors,
+    fetch_failed_urlhashes,persist_gold_rows)
+
+MODES={"mock","api","local_nlp"}
+SHADOW_STAGE="analysis:shadow"
 
 TAXONOMY={"generative_ai":re.compile(r"generative|generatif|chatgpt|llm|large language",re.I),
  "machine_learning":re.compile(r"machine learning|pembelajaran mesin|deep learning",re.I),
@@ -111,9 +115,19 @@ _LAST_REQUEST_AT=0.0
 
 def analyze_pending():
     mode=os.getenv("AI_ANALYSIS_MODE","mock").lower()
-    if mode not in {"mock","api"}:raise RuntimeError("AI_ANALYSIS_MODE must be mock or api")
+    if mode not in MODES:raise RuntimeError(f"AI_ANALYSIS_MODE must be one of {sorted(MODES)}")
     candidates=fetch_analysis_candidates(); max_run=max(0,int(os.getenv("AI_MAX_ARTICLES_PER_RUN","10")))
     rows=candidates[:max_run] if max_run else []
+    if mode=="local_nlp":
+        # No network, no key, no budget: the model runs on the worker CPU.
+        from script.local_nlp import analyze_rows
+        mark_analysis_processing(rows)
+        done,failures=analyze_rows(rows,deadline_s=_local_deadline())
+        leftover=rows[len(done)+len(failures):]
+        mark_analysis_pending(leftover)
+        save_failed_jobs(failures,"analysis")
+        return done,{"pending":len(candidates)-len(done)-len(failures),"analyzed":len(done),"failed":len(failures),
+                     "deferred_time":len(leftover),"mode":mode,"estimated_cost_usd":0,"written":0}
     done=[]; failures=[]; deferred=0; written=0; cost_today=fetch_today_api_cost() if mode=="api" else 0.0
     budget=float(os.getenv("AI_DAILY_BUDGET_USD","0"))
     if mode=="api":
@@ -137,3 +151,58 @@ def analyze_pending():
         except Exception as exc:failures.append({"urlhash":row["urlhash"],"content_hash":row["content_hash"],"error":str(exc)})
     save_failed_jobs(failures,"analysis")
     return done,{"pending":len(candidates)-len(done)-len(failures),"analyzed":len(done),"failed":len(failures),"deferred_budget":deferred,"mode":mode,"estimated_cost_usd":round(sum(r["estimated_cost_usd"] for r in done),6),"written":written}
+
+
+def _local_deadline():
+    """Seconds of model work allowed per task; the rest waits for the next run.
+    Kept well inside the 30-minute Airflow execution_timeout, which also has to
+    cover model loading and the database round trips."""
+    try:return max(60,int(os.getenv("NLP_RUN_DEADLINE_SECONDS","1200") or 1200))
+    except ValueError:return 1200
+
+def analyze_shadow():
+    """Shadow mode: run the local NLP model next to the production analysis.
+
+    Writes its own Gold rows (model_name NLP_MODEL_NAME) for comparison and
+    nothing else: it does not touch analysis_jobs, the API budget, or the
+    production rows, and the report/Tableau read only production rows.
+    Enabled with AI_SHADOW_MODE=local_nlp; skipped when local_nlp already is
+    the production mode. Never raises: shadow mode must not fail a pipeline
+    run. A failure is logged to pipeline_errors (stage analysis:shadow) and an
+    article that failed NLP_MAX_ATTEMPTS times is left alone."""
+    shadow=os.getenv("AI_SHADOW_MODE","").strip().lower()
+    primary=os.getenv("AI_ANALYSIS_MODE","mock").lower()
+    if shadow!="local_nlp" or primary=="local_nlp":
+        return {"skipped":True,"shadow_mode":shadow or None,"primary_mode":primary}
+    try:
+        from script.local_nlp import analyze_rows, model_name
+        candidates=fetch_analysis_candidates("local_nlp",track_jobs=False)
+        try:attempts=int(os.getenv("NLP_MAX_ATTEMPTS","2") or 2)
+        except ValueError:attempts=2
+        given_up=fetch_failed_urlhashes(SHADOW_STAGE,attempts)
+        candidates=[r for r in candidates if r["urlhash"].strip() not in given_up]
+        # Only news the model never saw in training: articles before the dataset
+        # export are in its train/val split and would flatter the comparison.
+        since=_parse_since(os.getenv("NLP_SHADOW_SINCE",""))
+        if since: candidates=[r for r in candidates if r["published_at"] and r["published_at"]>=since]
+        # Newest first: shadow mode is about how the model handles today's news.
+        candidates.sort(key=lambda r:r["published_at"] or datetime.min.replace(tzinfo=timezone.utc),reverse=True)
+        try:limit=max(0,int(os.getenv("AI_SHADOW_MAX_ARTICLES_PER_RUN","40") or 40))
+        except ValueError:limit=40
+        rows=candidates[:limit]
+        done,failures=analyze_rows(rows,deadline_s=_local_deadline())
+        written=persist_gold_rows(done)
+        save_pipeline_errors(failures,SHADOW_STAGE)
+        return {"skipped":False,"model_name":model_name(),"candidates":len(candidates),"analyzed":len(done),
+                "failed":len(failures),"written":written,"given_up":len(given_up),
+                "errors":[f["error"][:200] for f in failures[:3]]}
+    except Exception as exc:
+        try:save_pipeline_errors([{"urlhash":"shadow","error":f"{type(exc).__name__}: {exc}"}],SHADOW_STAGE)
+        except Exception:pass
+        return {"skipped":False,"error":f"{type(exc).__name__}: {exc}"[:500]}
+
+def _parse_since(value):
+    value=(value or "").strip()
+    if not value: return None
+    parsed=datetime.fromisoformat(value.replace("Z","+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)

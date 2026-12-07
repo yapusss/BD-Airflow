@@ -121,23 +121,60 @@ def fetch_exhausted_analysis_targets(attempts=None):
                   (model,prompt,cap))
         return {(r[0],r[1]) for r in q.fetchall()}
 
-def fetch_analysis_candidates():
+def analysis_model_name(mode=None):
+    """model_name written to Gold for an analysis mode. Part of the Gold key,
+    so each mode keeps its own rows and switching modes never overwrites."""
+    mode=(mode or os.getenv("AI_ANALYSIS_MODE","mock")).lower()
+    if mode=="api": return f"{os.getenv('AI_PROVIDER','')}:{os.getenv('AI_MODEL','')}"
+    if mode=="local_nlp": return os.getenv("NLP_MODEL_NAME","nlp:local-v1")
+    return "local_keyword_mock_v1"
+
+def primary_model_prefix():
+    """Which Gold rows are the production analysis. The report, the health
+    check and the Tableau export read only these, so shadow-mode rows from a
+    second model are never double counted."""
+    mode=os.getenv("AI_ANALYSIS_MODE","mock").lower()
+    return f"{os.getenv('AI_PROVIDER','groq')}:" if mode=="api" else analysis_model_name(mode)
+
+def fetch_failed_urlhashes(stage,min_count):
+    """urlhashes with at least `min_count` errors recorded at `stage`."""
+    if min_count<=0: return set()
+    with db("GOLD") as g, g.cursor() as q:
+        q.execute("SELECT urlhash FROM pipeline_errors WHERE stage=%s GROUP BY urlhash HAVING count(*)>=%s",(stage,min_count))
+        return {r[0].strip() for r in q.fetchall()}
+
+def fetch_analysis_candidates(mode=None,track_jobs=True):
+    """AI-relevant Silver articles not yet analysed by `mode`'s model.
+
+    track_jobs=False is for shadow mode: it must not touch analysis_jobs,
+    which tracks the production analysis."""
+    mode=(mode or os.getenv("AI_ANALYSIS_MODE","mock")).lower()
     with db("SILVER") as s, db("GOLD") as g:
         with s.cursor() as q:q.execute("SELECT urlhash,url,title,content_clean,content_hash,published_at,source FROM articles_clean WHERE is_ai_relevant ORDER BY published_at NULLS LAST"); rows=q.fetchall()
         with g.cursor() as q:q.execute("SELECT urlhash,content_hash,analysis_version,model_name,taxonomy_version FROM article_analysis"); done=set(q.fetchall())
-    exhausted=fetch_exhausted_analysis_targets()
-    fields=ANALYSIS_FIELDS
-    mode=os.getenv("AI_ANALYSIS_MODE","mock").lower(); model=(f"{os.getenv('AI_PROVIDER','')}:{os.getenv('AI_MODEL','')}" if mode=="api" else "local_keyword_mock_v1")
+    exhausted=fetch_exhausted_analysis_targets() if mode=="api" else set()
+    model=analysis_model_name(mode)
     version=f"{os.getenv('ANALYSIS_VERSION','v1')}:{os.getenv('AI_PROMPT_VERSION','v1')}"; taxonomy=os.getenv("TAXONOMY_VERSION","v1")
     candidates=select_analysis_candidates(rows,done,exhausted,version,model,taxonomy)
     if exhausted:
         print(f"[analysis] {len(exhausted)} article version(s) left alone after "
               f"{max_paid_attempts()} billed attempt(s) with no result")
-    if candidates:
+    if candidates and track_jobs:
         with db("GOLD") as g,g.cursor() as q:
             execute_values(q,"INSERT INTO analysis_jobs(urlhash,content_hash,stage,status) VALUES %s ON CONFLICT(urlhash,content_hash,stage) DO UPDATE SET status='pending',error_message=NULL,updated_at=now()",
                 [(r["urlhash"],r["content_hash"],"analysis","pending") for r in candidates])
     return candidates
+
+def persist_gold_rows(records):
+    """Insert analysis rows only, without touching analysis_jobs (shadow mode)."""
+    if not records:return 0
+    with db("GOLD") as c,c.cursor() as q:
+        execute_values(q,_GOLD_INSERT,_gold_tuples(records)); return q.rowcount
+
+_GOLD_INSERT="""INSERT INTO article_analysis(urlhash,content_hash,source,published_at,analysis_version,model_name,taxonomy_version,topics,sentiment,entities,summary,needs_review,input_tokens,output_tokens,estimated_cost_usd) VALUES %s ON CONFLICT(urlhash,content_hash,analysis_version,model_name,taxonomy_version) DO NOTHING"""
+
+def _gold_tuples(records):
+    return [(r["urlhash"],r["content_hash"],r.get("source") or "cnbc_indonesia",r["published_at"],r["analysis_version"],r["model_name"],r["taxonomy_version"],Json(r["topics"]),r["sentiment"],Json(r["entities"]),r["summary"],r["needs_review"],r["input_tokens"],r["output_tokens"],r["estimated_cost_usd"]) for r in records]
 
 def persist_gold_batch(records):
     if not records:return 0
@@ -197,8 +234,9 @@ def save_pipeline_errors(failures, stage):
 
 def fetch_report_rows():
     with db("GOLD") as c,c.cursor() as q:
-        q.execute("SELECT topics,sentiment,model_name,published_at,source FROM article_analysis")
-        return [{"topics":r[0],"sentiment":r[1],"model_name":r[2],"published_at":r[3],"source":r[4]} for r in q.fetchall()]
+        q.execute("SELECT topics,sentiment,model_name,published_at,source,urlhash,content_hash,needs_review FROM article_analysis")
+        return [{"topics":r[0],"sentiment":r[1],"model_name":r[2],"published_at":r[3],"source":r[4],
+                 "urlhash":r[5].strip(),"content_hash":r[6].strip(),"needs_review":r[7]} for r in q.fetchall()]
 
 def fetch_today_api_cost():
     with db("GOLD") as c,c.cursor() as q:
@@ -225,8 +263,11 @@ def fetch_health_snapshot():
         q.execute("SELECT urlhash FROM articles_clean WHERE is_ai_relevant")
         relevant={r[0] for r in q.fetchall()}
     with db("GOLD") as c, c.cursor() as q:
-        q.execute("SELECT count(*) FROM article_analysis"); gold_rows=int(q.fetchone()[0])
-        q.execute("SELECT DISTINCT urlhash FROM article_analysis"); analysed={r[0] for r in q.fetchall()}
+        # Production rows only: shadow-mode rows from a second model must not
+        # make an article look analysed when production never handled it.
+        prefix=primary_model_prefix()+("%" if primary_model_prefix().endswith(":") else "")
+        q.execute("SELECT count(*) FROM article_analysis WHERE model_name LIKE %s",(prefix,)); gold_rows=int(q.fetchone()[0])
+        q.execute("SELECT DISTINCT urlhash FROM article_analysis WHERE model_name LIKE %s",(prefix,)); analysed={r[0] for r in q.fetchall()}
         q.execute("""SELECT stage, count(*) FROM pipeline_errors
                      WHERE created_at > now() - interval '24 hours' GROUP BY stage""")
         errors={r[0]:int(r[1]) for r in q.fetchall()}
